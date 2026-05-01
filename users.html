@@ -311,6 +311,8 @@ text-align:center;
 </div>
 </div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode/1.5.1/qrcode.min.js"></script>
+
 <script type="module">
 
 import { initializeApp } from
@@ -517,23 +519,57 @@ ${u.frozen ? "Dégeler" : "Geler"}
 window.deposit = async phone=>{
 const amount = parseFloat(prompt("Montant dépôt :"));
 if(isNaN(amount)||amount<=0) return;
+
 const snap = await get(ref(db,"users/"+phone));
 let u = snap.val();
-u.solde=(u.solde||0)+amount;
+
+u.solde = (u.solde||0) + amount;
+
 await update(ref(db,"users/"+phone),{solde:u.solde});
+
+// 🔥 ENREGISTRER TRANSACTION
+const id = "trans_" + Date.now();
+
+await set(ref(db,"transactions/"+id),{
+phone: phone,
+type: "Depot",
+amount: amount,
+date: new Date().toLocaleString(),
+status: "OK"
+});
+
 loadUsers();
-};
+}
 
 window.withdraw = async phone=>{
-const amount=parseFloat(prompt("Montant retrait :"));
+const amount = parseFloat(prompt("Montant retrait :"));
 if(isNaN(amount)||amount<=0) return;
-const snap=await get(ref(db,"users/"+phone));
-let u=snap.val();
-if(amount>u.solde){alert("❌ Solde insuffisant !");return;}
-u.solde-=amount;
+
+const snap = await get(ref(db,"users/"+phone));
+let u = snap.val();
+
+if(amount > u.solde){
+alert("❌ Solde insuffisant !");
+return;
+}
+
+u.solde -= amount;
+
 await update(ref(db,"users/"+phone),{solde:u.solde});
+
+// 🔥 ENREGISTRER TRANSACTION
+const id = "trans_" + Date.now();
+
+await set(ref(db,"transactions/"+id),{
+phone: phone,
+type: "Retrait",
+amount: -amount,
+date: new Date().toLocaleString(),
+status: "OK"
+});
+
 loadUsers();
-};
+}
 
 window.toggleFreeze=async phone=>{
 const snap=await get(ref(db,"users/"+phone));
@@ -627,33 +663,265 @@ window.addUser = async () => {
     loadUsers();
 
   } catch (error) {
-    console.error(error);
-    addMsg.innerText = "❌ Erreur: " + error.message;
+  console.error(error);
+  addMsg.innerText = "❌ Erreur: " + error.message;
   }
 };
 
 window.generatePDF = async function(phone){
 
+  console.log("PDF lancé pour :", phone);
+
+// ================= USER =================
 const snap = await get(ref(db,"users/"+phone));
 if(!snap.exists()) return alert("Utilisateur introuvable");
 
 const u = snap.val();
+// 🔥 ID CLIENT AUTOMATIQUE
+const clientId = "MM-" + phone.replace("+","").slice(-8);
 
-const { jsPDF } = window.jspdf;
-const doc = new jsPDF();
+// ================= HISTORIQUE =================
+const transSnap = await get(ref(db,"transactions"));
+let history = [];
 
-doc.setFontSize(16);
-doc.text("MaliPay - Fiche Utilisateur",20,20);
-
-doc.setFontSize(12);
-doc.text("Nom : "+u.name,20,40);
-doc.text("Téléphone : "+phone,20,50);
-doc.text("Solde : "+u.solde+" "+u.currency,20,60);
-doc.text("Statut : "+(u.frozen ? "Gelé" : "Actif"),20,70);
-doc.text("Date création : "+u.createdAt,20,80);
-
-doc.save("user_"+phone+".pdf");
+if(transSnap.exists()){
+transSnap.forEach(child=>{
+const t = child.val();
+if(t.phone === phone){
+history.push(t);
 }
+});
+}
+
+// Trier du plus récent
+history = history.reverse();
+
+// ================= PDF =================
+const { jsPDF } = window.jspdf;
+const doc = new jsPDF("p","mm","a4");
+
+// ================= HEADER =================
+// 🔥 HEADER ULTRA PRO
+doc.setFillColor(255,90,0);
+doc.rect(0,0,210,35,"F");
+
+// 🔥 LIGNE BLANCHE DESIGN
+doc.setDrawColor(255,255,255);
+doc.setLineWidth(0.5);
+doc.line(0,30,210,30);
+
+// 🔥 LOGO FIREBASE (FIX BUG)
+const logo = new Image();
+logo.crossOrigin = "anonymous";
+
+await new Promise(resolve => {
+
+  logo.onload = function () {
+    doc.addImage(logo, "PNG", 10, 5, 25, 25);
+    resolve();
+  };
+
+  logo.onerror = function () {
+    console.log("❌ Logo non chargé");
+    resolve(); // évite que le PDF bloque
+  };
+
+  logo.src = "https://firebasestorage.googleapis.com/v0/b/ma-money5.firebasestorage.app/o/mamoney.png?alt=media&token=5915901a-3368-4bba-85fa-b7ce8ddff03d";
+});
+
+// 🔥 NOM APP
+doc.setTextColor(255,255,255);
+doc.setFontSize(16);
+doc.text("MA MONEY",40,18);
+
+// 🔥 TITRE
+doc.setFontSize(13);
+doc.text("FICHE UTILISATEUR",140,18);
+
+// ================= PHOTO =================
+if(u.photo){
+try{
+const response = await fetch(u.photo);
+const blob = await response.blob();
+
+const reader = new FileReader();
+
+await new Promise((resolve)=>{
+reader.onloadend = function(){
+doc.addImage(reader.result,'JPEG',15,40,40,40);
+
+// 🔥 cercle autour
+doc.setDrawColor(255,90,0);
+doc.circle(35,60,22);
+
+resolve();
+};
+reader.readAsDataURL(blob);
+});
+
+}catch(e){
+console.log("Erreur image :", e);
+doc.text("Photo indisponible",15,50);
+}
+}
+
+// 🔥 CADRE PROFIL
+doc.setDrawColor(255,90,0);
+doc.rect(10,35,190,60);
+
+// ================= INFOS =================
+// 🔥 NOM UTILISATEUR (GRAND)
+doc.setFontSize(18);
+doc.setTextColor(0,0,0);
+doc.text(u.name || "-",70,45);
+
+// 🔥 ID CLIENT (EN ORANGE)
+doc.setFontSize(12);
+doc.setTextColor(255,90,0);
+doc.text("ID Client : " + clientId,70,55);
+
+// 🔥 INFOS (NOIR)
+doc.setFontSize(11);
+doc.setTextColor(0,0,0);
+
+doc.text("Téléphone : " + phone,70,63);
+doc.text("Statut : " + (u.frozen ? "Gelé" : "Actif"),70,71);
+
+
+
+// ================= QR CODE =================
+try{
+const qrCanvas = document.createElement("canvas");
+
+if(typeof QRCode !== "undefined"){
+await QRCode.toCanvas(qrCanvas, clientId);
+const qrData = qrCanvas.toDataURL("image/png");
+doc.addImage(qrData, 'PNG', 155, 40, 35, 35);
+}else{
+console.log("QR non chargé");
+}
+}catch(e){
+console.log("Erreur QR :", e);
+}
+// ================= SECTIONS =================
+let y = 110;
+
+// 🔶 INFOS PERSONNELLES
+doc.setFillColor(255,90,0);
+doc.rect(10,y-6,190,8,"F");
+
+doc.setTextColor(255,255,255);
+doc.text("INFORMATIONS PERSONNELLES",12,y);
+
+doc.setTextColor(0,0,0);
+y+=8;
+
+doc.text("Nom : "+(u.name||"-"),12,y); y+=6;
+doc.text("Naissance : "+(u.dob||"-"),12,y); y+=6;
+doc.text("Lieu : "+(u.birthPlace||"-"),12,y); y+=6;
+doc.text("Nationalité : "+(u.nationality||"-"),12,y); y+=6;
+doc.text("Identifiant : "+(u.idCard||"-"),12,y);
+
+// 🔶 FINANCES
+y+=10;
+
+doc.setFillColor(255,90,0);
+doc.rect(10,y-6,190,8,"F");
+
+doc.setTextColor(255,255,255);
+doc.text("INFORMATIONS FINANCIÈRES",12,y);
+
+doc.setTextColor(0,0,0);
+y+=8;
+
+doc.setFontSize(14);
+doc.text(u.solde+" "+u.currency,12,y);
+
+y+=6;
+doc.setFontSize(10);
+doc.text("Statut compte : "+(u.frozen ? "Gelé" : "Actif"),12,y);
+
+// 🔶 HISTORIQUE RÉEL 🔥
+y += 12;
+
+doc.setFillColor(255,90,0);
+doc.rect(10,y-6,190,8,"F");
+
+doc.setTextColor(255,255,255);
+doc.text("ACTIVITÉ RÉCENTE",12,y);
+
+doc.setTextColor(0,0,0);
+y+=8;
+
+// entête
+// entête avec fond
+doc.setFillColor(245,245,245);
+doc.roundedRect(10,y-5,190,8,2,2,"F");
+
+doc.setTextColor(0,0,0);
+doc.text("Date",12,y);
+doc.text("Type",80,y);
+doc.text("Montant",140,y);
+
+y+=6;
+
+// données
+doc.setFontSize(9);
+
+history.slice(0,5).forEach(t=>{
+
+doc.text(t.date || "-",12,y);
+doc.text(t.type || "-",80,y);
+
+// 🔥 COULEUR MONTANT
+if(t.amount >= 0){
+doc.setTextColor(0,150,0);
+doc.text("+"+t.amount,140,y);
+}else{
+doc.setTextColor(200,0,0);
+doc.text(String(t.amount),140,y);
+}
+
+// 🔥 RESET COULEUR
+doc.setTextColor(0,0,0);
+
+// 🔥 ESPACE ENTRE LIGNES
+y += 7;
+
+});
+
+// 🔥 LIGNE SÉPARATRICE
+doc.setDrawColor(200,200,200);
+doc.line(10,y,200,y);
+
+// ================= FOOTER =================
+doc.setFontSize(10);
+
+// 🔥 DOUBLE LIGNE DESIGN
+doc.setDrawColor(255,90,0);
+doc.setLineWidth(0.6);
+doc.line(10,265,200,265);
+
+// 🔥 LIGNE FINE EN DESSOUS
+doc.setDrawColor(200,200,200);
+doc.setLineWidth(0.3);
+doc.line(10,268,200,268);
+
+doc.text("Document généré par MA MONEY",12,280);
+// 🔥 SIGNATURE
+doc.setFontSize(12);
+doc.text("Signature électronique :",140,270);
+
+doc.setFont("courier","italic");
+doc.text("Ma Money System",140,278);
+
+// ================= SAVE =================
+doc.setFontSize(10);
+doc.text("Date : " + new Date().toLocaleString(),150,280);
+
+doc.save("fiche_"+phone+".pdf");
+
+};
 
 window.openUser = function(u, phone){
 document.getElementById("userModal").style.display = "flex";
